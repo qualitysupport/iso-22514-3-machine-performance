@@ -25,8 +25,8 @@ The app opens with a demo dataset already analysed. Paste your own measurements 
 | Run chart | 7.2 | Individuals chart limits from the moving range, with checks for points beyond the limits, runs of 9 on one side and 6 trending |
 | Histogram | 7.3 | Classes built from the measurement resolution (7.3.4), fitted curve, summary statistics rounded per 7.3.3 |
 | Probability plot | 7.4 | Normal probability scale with the fitted model, plus Anderson-Darling and Shapiro-Wilk tests |
-| Distribution model | 7.5 | Fits candidate distributions and compares them (BIC, AIC, Anderson-Darling) |
-| Indices | 7.6 | Pm, PmkU, PmkL and Pmk by the percentile method (7.6.1) or the normal method (7.6.2), with confidence intervals (8.2) and the estimated proportion out of specification |
+| Distribution | 7.5 | Fits the normal and extreme value distributions, picks the best fit and warns about poor fits |
+| Indices | 7.6 | Pm, PmkU, PmkL and Pmk by the percentile method (7.6.1), with confidence intervals (8.2) and the estimated proportion out of specification |
 | Acceptance check | 9 | Optional: compares agreed minimum values with the confidence interval, not just the point estimate |
 | Report | 8.1 | Downloadable HTML report with the study information, results, plots and raw data |
 
@@ -38,7 +38,7 @@ The app opens with a demo dataset already analysed. Paste your own measurements 
 |---|---|---|---|
 | A | Shaft diameter, mm | L = 24.990, U = 25.010 | Normal |
 | B | Radial runout, µm | U = 25 only | Right-skewed |
-| C | Length from a 2-cavity mould, mm | L = 49.800, U = 50.200 | Bimodal |
+| C | Length from a 2-cavity mould, mm | L = 49.800, U = 50.200 | Bimodal (shows the poor-fit warning) |
 
 **Example CSVs** in the `examples` folder show different Pm / Pmk situations. Upload one with **Upload CSV** and use **L = 10.006, U = 10.008**:
 
@@ -48,19 +48,17 @@ The app opens with a demo dataset already analysed. Paste your own measurements 
 | `high-pm-low-pmk.csv` | Narrow spread, off centre |
 | `low-pm-low-pmk.csv` | Wide spread |
 | `low-pm-lowest-pmk.csv` | Wide spread, off centre |
-| `heavy-skew.csv` | Strongly skewed |
+| `heavy-skew.csv` | Strongly skewed (shows the poor-fit warning) |
 
 ## Notes on the method
 
-**Percentile method (default).** The app uses the percentile method (7.6.1) for every dataset. It fits the best distribution, normal included, and takes the 0.135 %, 50 % and 99.865 % points from the **fitted curve**, as 7.6.1.1 requires. They are not read from the sorted data: with 100 parts, the sample's 0.135 % and 99.865 % points are simply its smallest and largest values. For normal data the result matches the normal method to about five significant figures. You can also choose a specific distribution yourself.
+**Percentile method.** The app uses the percentile method (7.6.1) for every dataset. It takes the 0.135 %, 50 % and 99.865 % points from a **fitted distribution**, as 7.6.1.1 requires, not from the sorted data: with 100 parts, the sample's 0.135 % and 99.865 % points are simply its smallest and largest values. For normal data the result matches the mean-and-standard-deviation formulas (7.6.2) to about five significant figures.
 
-**Normal method.** Choose "Normal: mean and standard deviation" to use the 7.6.2 formulas directly.
+**Distributions.** The app fits the two distributions ISO 22514-3 uses: the normal distribution and the extreme value distribution (its Example 3), the latter in both right- and left-skewed forms. It uses the one that fits best (lowest BIC) and shows the comparison on the Model tab. Check that the choice makes sense for the characteristic: 7.3.2 also expects engineering knowledge and previous studies.
 
-**Confidence intervals.** When the fitted model is normal, the app uses the approximate formulas from 8.2.2. For other models the standard gives no formula (8.2.3). The app uses a parametric bootstrap: it simulates samples from the fitted distribution, rounds them to the measurement resolution and refits. This method is not specified by the standard.
+**Poor fits and bimodal data.** If even the best distribution fits poorly, the app warns you. This usually means bimodal or mixed data, for example from different cavities or a mid-run adjustment. 7.5.2 recommends finding the cause and analysing each set separately.
 
-**Distribution models.** ISO 22514-3 names only two: the normal distribution and an extreme value distribution (its Example 3). The app also offers lognormal, Weibull, the smallest extreme value and a mixture of two normals. These are allowed by the general wording of 7.5.1 and 7.6.1.1 but not named in the standard, and the app labels them that way. The "best fit" choice is a suggestion only: 7.3.2 also expects engineering knowledge and previous studies.
-
-**Bimodal data.** The better fix is usually to find the cause (for example, different cavities or a mid-run adjustment) and analyse each set separately (7.5.2, 5.6). The mixture model is a fallback.
+**Confidence intervals.** When the fitted distribution is normal, the app uses the approximate formulas from 8.2.2. For the extreme value distribution the standard gives no formula (8.2.3), so the app uses a parametric bootstrap: it simulates samples from the fitted distribution, rounds them to the measurement resolution and refits. This method is not specified by the standard.
 
 **Acceptance values.** Minimum Pm / Pmk values such as 1.67 are industry convention. Clause 9 leaves them to be agreed between supplier and customer.
 
