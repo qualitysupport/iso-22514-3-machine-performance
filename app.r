@@ -326,8 +326,11 @@ compare_models <- function(x, res) {
 
 safe_div <- function(a, b) if (is.na(a) || is.na(b) || b <= 0) NA_real_ else a / b
 
-indices_for <- function(fit, x, L, U) {
-  if (fit$model == "normal") {
+# use_pct = TRUE applies the 7.6.1 percentile formulas, taking the percentiles
+# from the fitted distribution; for a fitted normal this matches 7.6.2 to about
+# five significant figures.
+indices_for <- function(fit, x, L, U, use_pct = fit$model != "normal") {
+  if (!use_pct) {
     # 7.6.2: sample mean and sample standard deviation S
     xbar <- mean(x); s <- sd(x)
     Pm   <- if (!is.na(L) && !is.na(U)) safe_div(U - L, 6 * s) else NA_real_
@@ -466,13 +469,13 @@ DEMO_BIMODAL <- c(49.950, 50.004, 49.993, 50.078, 50.000, 50.021, 49.989, 50.012
 
 DEMOS <- list(
   A = list(label = "A \u00b7 Normal", text = paste(sprintf("%.4f", DEMO_NORMAL), collapse = "\n"),
-           L = 24.990, U = 25.010, model = "normal",
+           L = 24.990, U = 25.010, model = "pct_auto",
            part = "Demo A - drive shaft (synthetic data)", characteristic = "Diameter (mm)"),
   B = list(label = "B \u00b7 Skewed", text = paste(sprintf("%.1f", DEMO_SKEWED), collapse = "\n"),
-           L = NA, U = 25, model = "auto",
+           L = NA, U = 25, model = "pct_auto",
            part = "Demo B - spindle hub (synthetic data)", characteristic = "Radial runout (um)"),
   C = list(label = "C \u00b7 Bimodal", text = paste(sprintf("%.3f", DEMO_BIMODAL), collapse = "\n"),
-           L = 49.800, U = 50.200, model = "auto",
+           L = 49.800, U = 50.200, model = "pct_auto",
            part = "Demo C - 2-cavity moulded clip (synthetic data)", characteristic = "Length (mm)")
 )
 
@@ -493,7 +496,8 @@ analyze_study <- function(x, tokens, L, U, res_in, model_in, conf, B,
   # only suggested when the data are clearly bimodal.
   okr <- !is.na(cmp$table$BIC)
   best <- if (any(okr)) cmp$table$key[okr][which.min(cmp$table$BIC[okr])] else "normal"
-  model <- if (model_in == "auto") best else model_in
+  model <- if (model_in %in% c("auto", "pct_auto")) best else model_in
+  use_pct <- model_in == "pct_auto" || model != "normal"
   fit <- cmp$fits[[model]]
 
   checks <- list()
@@ -543,7 +547,7 @@ analyze_study <- function(x, tokens, L, U, res_in, model_in, conf, B,
   } else if (trunc_cens) {
     idx <- NULL; ci <- NULL; prop <- prop_out(fit, L, U)
   } else {
-    idx <- indices_for(fit, x, L, U)
+    idx <- indices_for(fit, x, L, U, use_pct)
     ci <- if (model == "normal") ci_normal(n, idx, alpha) else ci_bootstrap(fit, n, L, U, alpha, B, res)
     prop <- prop_out(fit, L, U)
   }
@@ -553,7 +557,7 @@ analyze_study <- function(x, tokens, L, U, res_in, model_in, conf, B,
                                           paste(head(bad, 5), collapse = ", ")))
 
   list(x = x, n = n, L = L, U = U, res = res, d = d, xbar = xbar, s = s,
-       conf = conf, alpha = alpha, model = model, model_in = model_in, best = best,
+       conf = conf, alpha = alpha, model = model, model_in = model_in, best = best, use_pct = use_pct,
        fit = fit, cmp = cmp, idx = idx, ci = ci, prop = prop,
        sw = sw, adn = adn, coarse = coarse, checks = checks,
        classes = iso_classes(x, res), runs = run_tests(x),
@@ -918,14 +922,17 @@ tool_theme <- bs_add_rules(tool_theme, TOOL_CSS)
 MODEL_SHORT <- c(normal = "normal", lognormal = "lognormal", weibull = "Weibull",
                  gumbel_max = "extreme value", gumbel_min = "extreme value (min)", mix2 = "2-normal mixture")
 
+# Every choice except the last group uses the 7.6.1 percentile method, with the
+# percentiles taken from the fitted distribution (7.6.1.1).
 MODEL_CHOICES <- list(
-  "Suggestion" = c("Best fit by BIC" = "auto"),
-  "Named in ISO 22514-3" = c("Normal" = "normal",
-                             "Extreme value, largest (right-skewed)" = "gumbel_max"),
-  "Additional (not named in the standard)" = c("Lognormal" = "lognormal",
-                                               "Weibull (2-parameter)" = "weibull",
-                                               "Extreme value, smallest (left-skewed)" = "gumbel_min",
-                                               "Mixture of two normals (bimodal)" = "mix2")
+  "Percentile method (7.6.1)" = c(
+    "Best-fit distribution (recommended)" = "pct_auto",
+    "Extreme value, largest (right-skewed)" = "gumbel_max",
+    "Lognormal (not named in the standard)" = "lognormal",
+    "Weibull (not named in the standard)" = "weibull",
+    "Extreme value, smallest (not named in the standard)" = "gumbel_min",
+    "Mixture of two normals (not named in the standard)" = "mix2"),
+  "Normal method (7.6.2)" = c("Normal: mean and standard deviation" = "normal")
 )
 
 brand_header <- tags$div(
@@ -989,7 +996,7 @@ ui <- page_sidebar(
         fluidRow(class = "g-2",
           column(6, numericInput("LSL", "Lower limit L", value = DEMOS$A$L)),
           column(6, numericInput("USL", "Upper limit U", value = DEMOS$A$U))),
-        selectInput("dist_model", "Distribution model", choices = MODEL_CHOICES, selected = "normal"),
+        selectInput("dist_model", "Method and distribution", choices = MODEL_CHOICES, selected = "pct_auto"),
         numericInput("conf_level", "Confidence level", value = 0.90, min = 0.5, max = 0.999, step = 0.01)
       ),
       accordion_panel(
@@ -1182,7 +1189,8 @@ server <- function(input, output, session) {
     st <- study()
     HTML(paste0(
       "<p><b>Model used:</b> ", htmltools::htmlEscape(model_label_full(st$model)),
-      if (st$model_in == "auto") " <span class='note'>(chosen automatically: lowest BIC)</span>" else "",
+      if (st$model_in %in% c("auto", "pct_auto")) " <span class='note'>(chosen automatically: lowest BIC)</span>" else "",
+      "<br><b>Method:</b> ", if (st$use_pct) "percentile method (7.6.1), percentiles from the fitted distribution" else "normal method (7.6.2), mean and standard deviation",
       "<br><b>Lowest BIC:</b> ", htmltools::htmlEscape(MODEL_LABELS[[st$best]]), "</p>",
       "<p class='note'>The distribution function shall be identified and the 0.135% and 99.865% percentiles estimated ",
       "from it (7.6.1.1). Lower BIC, AIC and Anderson-Darling values indicate a better fit, but treat them as a guide: ",
@@ -1220,7 +1228,7 @@ server <- function(input, output, session) {
     d <- st$d
     pct <- if (!is.null(st$idx)) sprintf(
       "<p class='note'><b>Percentiles</b> (%s): X<sub>0.135%%</sub> = %s, X<sub>50%%</sub> = %s, X<sub>99.865%%</sub> = %s</p>",
-      if (st$model == "normal") "mean &minus;/+ 3S, 7.6.2" else "fitted distribution, 7.6.1",
+      if (!st$use_pct) "mean &minus;/+ 3S, 7.6.2" else if (st$model == "normal") "fitted normal distribution, 7.6.1" else "fitted distribution, 7.6.1",
       fmt_dec(st$idx$X0135, d + 2), fmt_dec(st$idx$X50, d + 2), fmt_dec(st$idx$X99865, d + 2)) else ""
     HTML(paste0(
       pct,
@@ -1348,12 +1356,13 @@ build_report_html <- function(st, m) {
     "<h2>Pre-checks (Clause 5)</h2>", check_html(st$checks, inline_style = TRUE),
     "<h2>Summary statistics (7.3.3)</h2><pre>", htmltools::htmlEscape(paste(summary_lines(st), collapse = "\n")), "</pre>",
     "<h2>Distribution model</h2>",
-    sprintf("<p><b>Model estimated:</b> %s<br><b>Parameters:</b> %s</p>",
+    sprintf("<p><b>Method:</b> %s<br><b>Model estimated:</b> %s<br><b>Parameters:</b> %s</p>",
+            if (st$use_pct) "percentile method (7.6.1), percentiles from the fitted distribution" else "normal method (7.6.2), mean and standard deviation",
             if (isTRUE(st$fit$ok)) e(model_label_full(st$model)) else e(st$fit$label), e(params)),
     "<h2>Machine performance indices (7.6) and confidence intervals (8.2)</h2>", idx_html,
     if (!is.null(st$idx)) sprintf("<p>Percentiles: X0.135%% = %s, X50%% = %s, X99.865%% = %s (%s).</p>",
                                   fmt_dec(st$idx$X0135, st$d + 2), fmt_dec(st$idx$X50, st$d + 2), fmt_dec(st$idx$X99865, st$d + 2),
-                                  if (st$model == "normal") "mean -/+ 3S, 7.6.2" else "fitted distribution, 7.6.1") else "",
+                                  if (!st$use_pct) "mean -/+ 3S, 7.6.2" else if (st$model == "normal") "fitted normal distribution, 7.6.1" else "fitted distribution, 7.6.1") else "",
     if (!is.null(st$ci)) sprintf("<p>Confidence level %g%%; method: %s.</p>", 100 * st$conf, e(st$ci$method)) else "",
     if (!is.null(st$prop)) sprintf("<p><b>Estimated percentage out of specification:</b> %.4g%% (below L %.3g, above U %.3g).</p>",
                                    100 * st$prop[["total"]], st$prop[["below"]], st$prop[["above"]]) else "",
