@@ -4,6 +4,8 @@ An R Shiny app for machine performance studies (Pm / Pmk), following the procedu
 
 Free and open source (MIT). A hosted version is available from [calibrationsupport.com](https://www.calibrationsupport.com).
 
+![Machine Performance Tool showing a histogram with fitted curve, specification limits and Pm / Pmk readouts](screenshots/app-overview.png)
+
 ## Quick start
 
 Install R, then in R:
