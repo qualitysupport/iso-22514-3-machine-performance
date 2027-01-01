@@ -14,9 +14,10 @@
 #                control-chart tests (ISO 7870-2)
 #   Clause 7.3 - Histogram with classes per 7.3.4; statistics per 7.3.3
 #   Clause 7.4 - Probability plot on a normal probability scale
-#   Clause 7.5 - Skewed / bimodal data: distribution identified and fitted
-#   Clause 7.6 - Pm, PmkU, PmkL, Pmk (7.6.2 normal; 7.6.1 percentiles of the
-#                fitted distribution otherwise)
+#   Clause 7.5 - Skewed data: distribution fitted automatically (normal or
+#                extreme value); poor fits and mixed data flagged
+#   Clause 7.6 - Pm, PmkU, PmkL, Pmk by the percentile method (7.6.1), from the
+#                fitted distribution (normal or extreme value)
 #   Clause 8   - Report with the 8.1 items, confidence intervals (8.2.2;
 #                parametric bootstrap for non-normal models, see 8.2.3)
 #   Clause 9   - Optional acceptance check using the confidence interval
@@ -128,22 +129,19 @@ iso_classes <- function(x, res) {
 # percentiles, proportions out of spec and bootstrap CIs can be derived.
 # =====================================================================
 
+# Candidate distributions: the normal distribution and the extreme value
+# distribution, the two distributions ISO 22514-3:2020 uses (7.6.2 and its
+# Example 3). The extreme value distribution is fitted in both forms, for
+# right-skewed and left-skewed data.
 MODEL_LABELS <- c(
   normal     = "Normal",
-  lognormal  = "Lognormal",
-  weibull    = "Weibull (2-parameter)",
   gumbel_max = "Extreme value, largest (right-skewed)",
-  gumbel_min = "Extreme value, smallest (left-skewed)",
-  mix2       = "Mixture of two normals (bimodal)"
+  gumbel_min = "Extreme value, smallest (left-skewed)"
 )
+model_label_full <- function(key) MODEL_LABELS[[key]]
 
-# Only these two models are named in ISO 22514-3:2020 (7.6.2 and Example 3).
-# The others are permitted by the general wording of 7.5.1 / 7.6.1.1 but are
-# not named, and are labelled as such in the app and report.
-NAMED_IN_STD <- c("normal", "gumbel_max")
-model_label_full <- function(key) {
-  paste0(MODEL_LABELS[[key]], if (key %in% NAMED_IN_STD) "" else " - not named in ISO 22514-3")
-}
+# Anderson-Darling A2 above this for the best fit triggers a poor-fit warning.
+POOR_FIT_AD <- 1.0
 
 fit_fail <- function(model, msg) {
   list(model = model, label = MODEL_LABELS[[model]], ok = FALSE, msg = msg)
@@ -158,40 +156,6 @@ fit_normal <- function(x) {
        loglik = sum(dnorm(x, m, s_mle, log = TRUE)),
        cdf = function(q) pnorm(q, m, s), qf = function(p) qnorm(p, m, s),
        pdf = function(v) dnorm(v, m, s), rng = function(k) rnorm(k, m, s))
-}
-
-fit_lognormal <- function(x) {
-  if (any(x <= 0)) return(fit_fail("lognormal", "needs all values > 0"))
-  lx <- log(x); ml <- mean(lx); sl <- sqrt(mean((lx - ml)^2))
-  if (!is.finite(sl) || sl <= 0) return(fit_fail("lognormal", "zero spread"))
-  list(model = "lognormal", label = MODEL_LABELS[["lognormal"]], ok = TRUE, k = 2,
-       params = c(meanlog = ml, sdlog = sl),
-       loglik = sum(dlnorm(x, ml, sl, log = TRUE)),
-       cdf = function(q) plnorm(q, ml, sl), qf = function(p) qlnorm(p, ml, sl),
-       pdf = function(v) dlnorm(v, ml, sl), rng = function(k) rlnorm(k, ml, sl))
-}
-
-fit_weibull <- function(x) {
-  if (any(x <= 0)) return(fit_fail("weibull", "needs all values > 0"))
-  if (sd(x) <= 0) return(fit_fail("weibull", "zero spread"))
-  # Profile likelihood in the shape, on data scaled to max 1 (avoids overflow
-  # when the coefficient of variation is tiny and the shape is very large).
-  sc <- max(x); xs <- x / sc; lxs <- log(xs); n <- length(x)
-  prof <- function(lk) {
-    k <- exp(lk); lam_k <- mean(xs^k)
-    if (!is.finite(lam_k) || lam_k <= 0) return(-Inf)
-    n * log(k) - n * log(lam_k) + (k - 1) * sum(lxs) - n
-  }
-  o <- tryCatch(optimize(prof, c(log(0.05), log(1e7)), maximum = TRUE),
-                error = function(e) NULL)
-  if (is.null(o) || !is.finite(o$objective)) return(fit_fail("weibull", "fit did not converge"))
-  k <- exp(o$maximum); lam <- mean(xs^k)^(1 / k) * sc
-  ll <- sum(dweibull(x, k, lam, log = TRUE))
-  if (!is.finite(ll)) return(fit_fail("weibull", "fit did not converge"))
-  list(model = "weibull", label = MODEL_LABELS[["weibull"]], ok = TRUE, k = 2,
-       params = c(shape = k, scale = lam), loglik = ll,
-       cdf = function(q) pweibull(q, k, lam), qf = function(p) qweibull(p, k, lam),
-       pdf = function(v) dweibull(v, k, lam), rng = function(m) rweibull(m, k, lam))
 }
 
 # Largest-extreme-value (Gumbel) MLE, solved on standardized data.
@@ -235,52 +199,11 @@ fit_gumbel_min <- function(x) {
        cdf = f$cdf, qf = f$qf, pdf = f$pdf, rng = f$rng)
 }
 
-# Two-component normal mixture by EM (7.5.2 bimodal data). Component SDs are
-# floored at one resolution step so a component cannot collapse onto a single
-# tied value.
-fit_mix2 <- function(x, res) {
-  n <- length(x); s <- sd(x)
-  if (n < 20 || !is.finite(s) || s <= 0) return(fit_fail("mix2", "needs n >= 20"))
-  sfloor <- max(res, s * 1e-3)
-  g <- x > median(x); if (!any(g) || all(g)) g <- x >= median(x)
-  if (!any(g) || all(g)) return(fit_fail("mix2", "data not separable"))
-  w <- mean(g); m1 <- mean(x[!g]); m2 <- mean(x[g])
-  s1 <- max(sd(x[!g]), sfloor, na.rm = TRUE); s2 <- max(sd(x[g]), sfloor, na.rm = TRUE)
-  ll_old <- -Inf
-  for (it in 1:1000) {
-    d1 <- (1 - w) * dnorm(x, m1, s1); d2 <- w * dnorm(x, m2, s2)
-    tot <- d1 + d2
-    if (any(!is.finite(tot)) || any(tot <= 0)) return(fit_fail("mix2", "EM failed"))
-    r <- d2 / tot
-    ll <- sum(log(tot))
-    w  <- mean(r)
-    if (w < 0.02 || w > 0.98) return(fit_fail("mix2", "one component vanished (data look unimodal)"))
-    m1 <- sum((1 - r) * x) / sum(1 - r); m2 <- sum(r * x) / sum(r)
-    s1 <- max(sqrt(sum((1 - r) * (x - m1)^2) / sum(1 - r)), sfloor)
-    s2 <- max(sqrt(sum(r * (x - m2)^2) / sum(r)), sfloor)
-    if (abs(ll - ll_old) < 1e-9 * (1 + abs(ll))) break
-    ll_old <- ll
-  }
-  cdf <- function(q) (1 - w) * pnorm(q, m1, s1) + w * pnorm(q, m2, s2)
-  lo <- min(m1 - 12 * s1, m2 - 12 * s2); hi <- max(m1 + 12 * s1, m2 + 12 * s2)
-  qf <- function(p) vapply(p, function(pp)
-    uniroot(function(q) cdf(q) - pp, c(lo, hi), tol = 1e-12 * (abs(hi) + 1))$root, 0)
-  list(model = "mix2", label = MODEL_LABELS[["mix2"]], ok = TRUE, k = 5,
-       params = c(weight2 = w, mean1 = m1, sd1 = s1, mean2 = m2, sd2 = s2),
-       loglik = sum(log((1 - w) * dnorm(x, m1, s1) + w * dnorm(x, m2, s2))),
-       cdf = cdf, qf = qf,
-       pdf = function(v) (1 - w) * dnorm(v, m1, s1) + w * dnorm(v, m2, s2),
-       rng = function(k) { c2 <- runif(k) < w; ifelse(c2, rnorm(k, m2, s2), rnorm(k, m1, s1)) })
-}
-
 fit_model <- function(model, x, res) {
   switch(model,
          normal     = fit_normal(x),
-         lognormal  = fit_lognormal(x),
-         weibull    = fit_weibull(x),
          gumbel_max = fit_gumbel_max(x),
-         gumbel_min = fit_gumbel_min(x),
-         mix2       = fit_mix2(x, res))
+         gumbel_min = fit_gumbel_min(x))
 }
 
 # Anderson-Darling statistic against a fully specified (fitted) cdf.
@@ -492,8 +415,7 @@ analyze_study <- function(x, tokens, L, U, res_in, model_in, conf, B,
   alpha <- 1 - conf
 
   cmp <- compare_models(x, res)
-  # BIC (stronger penalty on extra parameters) so the 5-parameter mixture is
-  # only suggested when the data are clearly bimodal.
+  # Best fit = lowest BIC among the candidate distributions.
   okr <- !is.na(cmp$table$BIC)
   best <- if (any(okr)) cmp$table$key[okr][which.min(cmp$table$BIC[okr])] else "normal"
   model <- if (model_in %in% c("auto", "pct_auto")) best else model_in
@@ -538,6 +460,12 @@ analyze_study <- function(x, tokens, L, U, res_in, model_in, conf, B,
   adn <- if (n >= 8) ad_normal_test(x) else NULL
   coarse <- res > s / 5
 
+  # Poor fit: none of the candidate distributions describes the data well,
+  # which usually means bimodal or mixed data (7.5.2).
+  fit_ad <- if (isTRUE(fit$ok)) ad_stat(x, fit$cdf) else NA_real_
+  poor_fit <- !is.na(fit_ad) && fit_ad > POOR_FIT_AD
+  if (poor_fit) add("CAUTION", sprintf("The best-fitting distribution (%s) still fits the data poorly (Anderson-Darling A2 = %.2f). Check the run chart and histogram for bimodal or mixed data. 7.5.2 recommends finding the cause, for example different tools, cavities or a mid-run adjustment, and analysing each set separately. Treat these indices with caution.", MODEL_LABELS[[model]], fit_ad))
+
   # 7.5.3 / 7.5.4
   if (trunc_cens) add("FAIL", "Data marked as truncated or censored: the formulae from 7.6 should not be applied (7.5.3 / 7.5.4). Indices are withheld; seek specialist advice.")
 
@@ -557,7 +485,7 @@ analyze_study <- function(x, tokens, L, U, res_in, model_in, conf, B,
                                           paste(head(bad, 5), collapse = ", ")))
 
   list(x = x, n = n, L = L, U = U, res = res, d = d, xbar = xbar, s = s,
-       conf = conf, alpha = alpha, model = model, model_in = model_in, best = best, use_pct = use_pct,
+       conf = conf, alpha = alpha, model = model, model_in = model_in, best = best, use_pct = use_pct, fit_ad = fit_ad, poor_fit = poor_fit,
        fit = fit, cmp = cmp, idx = idx, ci = ci, prop = prop,
        sw = sw, adn = adn, coarse = coarse, checks = checks,
        classes = iso_classes(x, res), runs = run_tests(x),
@@ -919,21 +847,7 @@ tool_theme <- bs_theme(
 )
 tool_theme <- bs_add_rules(tool_theme, TOOL_CSS)
 
-MODEL_SHORT <- c(normal = "normal", lognormal = "lognormal", weibull = "Weibull",
-                 gumbel_max = "extreme value", gumbel_min = "extreme value (min)", mix2 = "2-normal mixture")
-
-# Every choice except the last group uses the 7.6.1 percentile method, with the
-# percentiles taken from the fitted distribution (7.6.1.1).
-MODEL_CHOICES <- list(
-  "Percentile method (7.6.1)" = c(
-    "Best-fit distribution (recommended)" = "pct_auto",
-    "Extreme value, largest (right-skewed)" = "gumbel_max",
-    "Lognormal (not named in the standard)" = "lognormal",
-    "Weibull (not named in the standard)" = "weibull",
-    "Extreme value, smallest (not named in the standard)" = "gumbel_min",
-    "Mixture of two normals (not named in the standard)" = "mix2"),
-  "Normal method (7.6.2)" = c("Normal: mean and standard deviation" = "normal")
-)
+MODEL_SHORT <- c(normal = "normal", gumbel_max = "extreme value", gumbel_min = "extreme value (min)")
 
 brand_header <- tags$div(
   class = "brand",
@@ -996,7 +910,9 @@ ui <- page_sidebar(
         fluidRow(class = "g-2",
           column(6, numericInput("LSL", "Lower limit L", value = DEMOS$A$L)),
           column(6, numericInput("USL", "Upper limit U", value = DEMOS$A$U))),
-        selectInput("dist_model", "Method and distribution", choices = MODEL_CHOICES, selected = "pct_auto"),
+        tags$div(class = "form-label", "Method"),
+        tags$p(class = "note", style = "margin-top:-.2rem",
+               "Percentile method (7.6.1). The best-fitting distribution (normal or extreme value) is chosen automatically; see the Model tab."),
         numericInput("conf_level", "Confidence level", value = 0.90, min = 0.5, max = 0.999, step = 0.01)
       ),
       accordion_panel(
@@ -1068,7 +984,6 @@ server <- function(input, output, session) {
     updateTextAreaInput(session, "pasted_data", value = d$text)
     updateNumericInput(session, "LSL", value = d$L)
     updateNumericInput(session, "USL", value = d$U)
-    updateSelectInput(session, "dist_model", selected = d$model)
     updateTextInput(session, "meta_part", value = d$part)
     updateTextInput(session, "meta_characteristic", value = d$characteristic)
   }
@@ -1098,7 +1013,7 @@ server <- function(input, output, session) {
     validate(need(!is.na(input$conf_level) && input$conf_level > 0 && input$conf_level < 1,
                   "Confidence level must be between 0 and 1."))
     withProgress(message = "Analysing", value = 0.5, {
-      analyze_study(p$values, p$tokens, L, U, input$res, input$dist_model, input$conf_level,
+      analyze_study(p$values, p$tokens, L, U, input$res, "pct_auto", input$conf_level,
                     max(200, min(10000, if (is.na(input$boot_B)) 1000 else input$boot_B)),
                     input$trunc_cens, input$uMS, input$UMP, input$min_Pm, input$min_Pmk,
                     header = p$header, bad = p$bad)
@@ -1182,21 +1097,20 @@ server <- function(input, output, session) {
       100 * st$res / st$s, length(unique(st$x))))
     HTML(paste0(paste(rows, collapse = ""),
                 "<p class='note mt-2'>If a straight line can be laid through the points without constraint, the data may be ",
-                "considered normal and the 7.6.2 formulas used. ISO 5479 gives formal tests.</p>"))
+                "considered normal (7.3.4), and the app will normally pick the normal distribution. ISO 5479 gives formal tests.</p>"))
   })
 
   output$model_text <- renderUI({
     st <- study()
     HTML(paste0(
-      "<p><b>Model used:</b> ", htmltools::htmlEscape(model_label_full(st$model)),
-      if (st$model_in %in% c("auto", "pct_auto")) " <span class='note'>(chosen automatically: lowest BIC)</span>" else "",
-      "<br><b>Method:</b> ", if (st$use_pct) "percentile method (7.6.1), percentiles from the fitted distribution" else "normal method (7.6.2), mean and standard deviation",
-      "<br><b>Lowest BIC:</b> ", htmltools::htmlEscape(MODEL_LABELS[[st$best]]), "</p>",
-      "<p class='note'>The distribution function shall be identified and the 0.135% and 99.865% percentiles estimated ",
-      "from it (7.6.1.1). Lower BIC, AIC and Anderson-Darling values indicate a better fit, but treat them as a guide: ",
-      "engineering knowledge and previous studies also count (7.3.2). A natural limit, such as runout &ge; 0, suggests a ",
-      "skewed model (7.5.1). Only the normal and extreme value models are named in ISO 22514-3.</p>",
-      if (st$model == "mix2") "<div class='check-row'><span class='pill pill-caution'>BIMODAL</span><span>First establish the assignable cause. If the data come from different tools or cavities, segregate them and analyse each set separately (7.5.2, 5.6). The mixture model is a fallback.</span></div>" else ""))
+      "<p><b>Method:</b> percentile method (7.6.1), percentiles from the fitted distribution",
+      "<br><b>Distribution used:</b> ", htmltools::htmlEscape(MODEL_LABELS[[st$model]]),
+      " <span class='note'>(best fit: lowest BIC)</span></p>",
+      "<p class='note'>The percentile method reads the 0.135%, 50% and 99.865% points from a fitted distribution (7.6.1.1). ",
+      "The app fits the normal distribution and the extreme value distribution, in its right- and left-skewed forms, ",
+      "and uses the one that fits best. Check that the choice makes sense for the characteristic: a natural limit, ",
+      "such as runout &ge; 0, suggests a skewed distribution (7.5.1).</p>",
+      if (isTRUE(st$poor_fit)) sprintf("<div class='check-row'><span class='pill pill-caution'>POOR FIT</span><span>None of the distributions fits well (Anderson-Darling A&sup2; = %.2f). This usually means bimodal or mixed data. Find the cause, such as different tools, cavities or a mid-run adjustment, and analyse each set separately (7.5.2, 5.6).</span></div>", st$fit_ad) else ""))
   })
 
   output$model_table <- renderTable({
